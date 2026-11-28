@@ -7,12 +7,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
+	"regexp"
 	"runtime/trace"
 	"strings"
 	"text/tabwriter"
@@ -21,6 +23,7 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/rusq/chttp"
 
+	"github.com/rusq/slackauth/desktop"
 	"github.com/rusq/slackauth/internal/qrslack"
 
 	"github.com/rusq/slackauth"
@@ -31,6 +34,7 @@ var _ = godotenv.Load()
 var (
 	auto      = flag.Bool("auto", false, "attempt auto login")
 	qr        = flag.Bool("qr", false, "attempt qr code login")
+	desktopFl = flag.Bool("desktop", false, "use the d cookie from the Slack desktop app")
 	forceNew  = flag.Bool("force-user", false, "force open a user browser, instead of the clean one")
 	bundled   = flag.Bool("bundled", false, "force using a bundled browser")
 	isDebug   = flag.Bool("d", os.Getenv("DEBUG") == "1", "enable debug")
@@ -75,6 +79,10 @@ func run(ctx context.Context) error {
 			return err
 		}
 		defer trace.Stop()
+	}
+
+	if *desktopFl {
+		return desktopLogin(ctx, envOrScan(ctx, "AUTH_WORKSPACE", "Enter workspace: "))
 	}
 
 	c, err := initClient(envOrScan(ctx, "AUTH_WORKSPACE", "Enter workspace: "), *isDebug)
@@ -233,6 +241,57 @@ func qrLogin(ctx context.Context, c *slackauth.Client) (string, []*http.Cookie, 
 	printCookies(cookies)
 	return token, cookies, nil
 }
+
+// desktopLogin reads the d cookie from the Slack desktop app, exchanges it for
+// a token via /ssb/redirect and verifies it with auth.test.
+func desktopLogin(ctx context.Context, workspace string) error {
+	if !reWorkspace.MatchString(workspace) {
+		return fmt.Errorf("invalid workspace name %q: expected the subdomain only, e.g. \"acme\" for acme.slack.com", workspace)
+	}
+	d, err := desktop.Cookie(ctx)
+	if err != nil {
+		return err
+	}
+	slog.Info("found Slack desktop app cookie")
+
+	cookies := []*http.Cookie{{Name: "d", Value: d, Domain: ".slack.com", Path: "/", Secure: true}}
+	chc, err := chttp.New("https://slack.com", cookies)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+workspace+".slack.com/ssb/redirect", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := chc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("ssb/redirect: unexpected status code: %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	m := reAPIToken.FindSubmatch(body)
+	if m == nil {
+		return errors.New("api token not found in ssb/redirect response")
+	}
+	slog.Info("got token, attempting slack login")
+	if err := testCreds(ctx, string(m[1]), cookies); err != nil {
+		return err
+	}
+	slog.Info("login successful")
+	return nil
+}
+
+// reWorkspace matches a workspace subdomain, e.g. "acme" or
+// "acme.enterprise".
+var reWorkspace = regexp.MustCompile(`^(?i)[a-z0-9-]+(\.[a-z0-9-]+)*$`)
+
+var reAPIToken = regexp.MustCompile(`"api_token":"([^"]+)"`)
 
 func printCookies(cookies []*http.Cookie) {
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 1, ' ', 0)

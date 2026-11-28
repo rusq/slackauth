@@ -1,7 +1,7 @@
 # Repository Guidelines
 
 ## Project Structure & Module Organization
-This repository is a small Go module centered on the `slackauth` package. Most library code lives at the repo root in files such as `slackauth.go`, `login_auto.go`, and `browser.go`. Internal-only helpers live under `internal/qrslack/`. The manual test harness is `cmd/playground/main.go`, and shell-based experimentation lives in `slack_oauth_example.sh`. Unit tests sit next to the code they cover as `*_test.go`.
+This repository is a small Go module centered on the `slackauth` package. Most library code lives at the repo root in files such as `slackauth.go`, `login_auto.go`, and `browser.go`. The `desktop/` subpackage reads the Slack desktop app's cookie database (macOS only) without a browser. Internal-only helpers live under `internal/qrslack/`. The manual test harness is `cmd/playground/main.go`, and shell-based experimentation lives in `slack_oauth_example.sh`. Unit tests sit next to the code they cover as `*_test.go`.
 
 ## Build, Test, and Development Commands
 Use the standard Go toolchain:
@@ -13,7 +13,7 @@ Use the standard Go toolchain:
 - `make play`: wrapper around the playground entrypoint.
 - `make manual_tests`: run tests, then exercise several playground modes manually.
 
-CI currently runs `go build -v ./...` and `go test -v ./...` on Go 1.23. The module itself targets Go 1.22 in `go.mod`.
+CI runs `go build -v ./...` and `go test -v ./...` on Ubuntu and macOS, using the Go version from `go.mod`. The `desktop/` package's SQLite code and tests are macOS-only (build-constrained), so they only run on the macOS job.
 
 ## Coding Style & Naming Conventions
 Follow normal Go conventions: format with `gofmt`, keep imports gofmt-sorted, and use tabs for indentation. Keep exported identifiers in `CamelCase`, unexported helpers in `camelCase`, and test names in the `TestXxx` / `BenchmarkXxx` form. Preserve the existing file pattern of grouping related behavior by concern, for example `login_manual.go` and `login_auto.go`.
