@@ -139,6 +139,24 @@ func envOrScan(env, prompt string) string {
 }
 ----
 
+=== Slack desktop app cookie (macOS)
+
+The `desktop` subpackage reads the `d` cookie that the Slack desktop app
+keeps in its local Chromium cookie database, so no browser is needed. On macOS
+the cookie is encrypted with a key stored in the "Slack Safe Storage" Keychain
+item; the user may be asked to allow access. Exchange the cookie for a token via
+`https://<workspace>.slack.com/ssb/redirect`.
+
+Other platforms return `desktop.ErrUnsupportedOS` for now. The approach is
+based on https://github.com/wham/gh-slackdump[gh-slackdump] by Tomas Vesely.
+
+[source,go]
+----
+d, err := desktop.Cookie(ctx)
+----
+
+Try it with `go run ./cmd/playground -desktop`.
+
 == References
 - https://pkg.go.dev/github.com/rusq/slackauth[slackauth package documentation]
 - https://go-rod.github.io/[Rod documentation]
