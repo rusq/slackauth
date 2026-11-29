@@ -1,9 +1,11 @@
 package slackauth
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -96,6 +98,36 @@ func TestClient_browserLauncher(t *testing.T) {
 				t.Errorf("Preferences file exists or unreadable (err=%v), want none", err)
 			}
 		})
+	}
+}
+
+func TestClient_startBrowser_removesProfileOnLaunchFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as a fake browser")
+	}
+	oldDir, oldPort, oldPrefix := defaults.Dir, defaults.Port, launcher.DefaultUserDataDirPrefix
+	t.Cleanup(func() {
+		defaults.Dir, defaults.Port, launcher.DefaultUserDataDirPrefix = oldDir, oldPort, oldPrefix
+	})
+	defaults.Dir, defaults.Port = "", "0"
+	launcher.DefaultUserDataDirPrefix = t.TempDir()
+
+	// a "browser" that exits immediately without printing the DevTools URL.
+	bin := filepath.Join(t.TempDir(), "fake-browser")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	c := &Client{opts: options{noDesktopPrompt: true, localBrowser: bin}}
+	if _, err := c.startBrowser(context.Background(), true); err == nil {
+		t.Fatal("startBrowser: want error, got nil")
+	}
+	entries, err := os.ReadDir(launcher.DefaultUserDataDirPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("temporary profile left behind: %v", entries)
 	}
 }
 

@@ -382,6 +382,11 @@ func (c *Client) startBrowser(ctx context.Context, manual bool) (*rod.Browser, e
 	}
 	url, err := l.Context(ctx).Launch()
 	if err != nil {
+		if c.keepInBrowser(manual) {
+			// Cleanup is not registered yet, remove the profile created by
+			// browserLauncher so that failed attempts don't leave it behind.
+			removeProfile(l)
+		}
 		return nil, ErrBrowser{Err: err, FailedTo: "launch, you may need to close your browser first"}
 	}
 	c.atClose(toerrfn(l.Cleanup))

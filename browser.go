@@ -42,10 +42,21 @@ func (c *Client) browserLauncher(manual bool) (*launcher.Launcher, error) {
 		// web workspace, which must load for automatic token/cookie capture.
 		// The file is replaced, so only write it for a fresh Rod profile.
 		if err := writePreferences(l, keepInBrowserPrefs); err != nil {
+			removeProfile(l)
 			return nil, err
 		}
 	}
 	return l, nil
+}
+
+// removeProfile removes the launcher's user-data dir.  It must only be used
+// for a temporary profile created for this launch (see
+// [Client.usesTemporaryBrowser]), as [launcher.Launcher.Cleanup] can't be used
+// before the browser has been launched.
+func removeProfile(l *launcher.Launcher) {
+	if dir := l.Get(flags.UserDataDir); dir != "" {
+		_ = os.RemoveAll(dir)
+	}
 }
 
 // writePreferences writes Chrome's Default/Preferences file in the launcher's
