@@ -1,6 +1,7 @@
 package slackauth
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -9,9 +10,69 @@ import (
 	"runtime"
 
 	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/defaults"
 	"github.com/go-rod/rod/lib/launcher"
+	"github.com/go-rod/rod/lib/launcher/flags"
 	"github.com/go-rod/rod/lib/proto"
 )
+
+func (c *Client) usesTemporaryBrowser() bool {
+	// Configured debug ports may reuse a browser instead of starting a fresh one.
+	return !c.opts.forceUser && defaults.Dir == "" && defaults.Port == "0"
+}
+
+// keepInBrowserPrefs are the Chrome preferences that block slack:// links, so
+// that the desktop app prompt does not interrupt the redirect to the Slack web
+// workspace.
+const keepInBrowserPrefs = `{"policy":{"url_blocklist":["slack:*"]}}`
+
+// keepInBrowser reports whether the login should be kept in the web browser by
+// blocking the Slack desktop app links.
+func (c *Client) keepInBrowser(manual bool) bool {
+	return manual && c.opts.noDesktopPrompt && c.usesTemporaryBrowser()
+}
+
+func (c *Client) browserLauncher(manual bool) (*launcher.Launcher, error) {
+	if c.opts.forceUser {
+		return c.usrBrwsrLauncher(), nil
+	}
+	l := c.newBrwsrLauncher(false)
+	if c.keepInBrowser(manual) {
+		// Chrome's desktop app prompt can interrupt the redirect to the Slack
+		// web workspace, which must load for automatic token/cookie capture.
+		// The file is replaced, so only write it for a fresh Rod profile.
+		if err := writePreferences(l, keepInBrowserPrefs); err != nil {
+			removeProfile(l)
+			return nil, err
+		}
+	}
+	return l, nil
+}
+
+// removeProfile removes the launcher's user-data dir.  It must only be used
+// for a temporary profile created for this launch (see
+// [Client.usesTemporaryBrowser]), as [launcher.Launcher.Cleanup] can't be used
+// before the browser has been launched.
+func removeProfile(l *launcher.Launcher) {
+	if dir := l.Get(flags.UserDataDir); dir != "" {
+		_ = os.RemoveAll(dir)
+	}
+}
+
+// writePreferences writes Chrome's Default/Preferences file in the launcher's
+// user-data dir.  It is used instead of [launcher.Launcher.Preferences], which
+// panics if the file can't be written.
+func writePreferences(l *launcher.Launcher, prefs string) error {
+	dir := l.Get(flags.UserDataDir)
+	if dir == "" {
+		return errors.New("browser user-data dir is not set")
+	}
+	profile := filepath.Join(dir, "Default")
+	if err := os.MkdirAll(profile, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(profile, "Preferences"), []byte(prefs), 0o600)
+}
 
 // newBrwsrLauncher creates a new incognito browser launcher with the given
 // headless mode.

@@ -39,7 +39,6 @@ import (
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/devices"
-	"github.com/go-rod/rod/lib/launcher"
 	"github.com/go-rod/rod/lib/proto"
 	utls "github.com/refraction-networking/utls"
 	"github.com/rusq/chttp/v2"
@@ -54,6 +53,10 @@ type options struct {
 	userAgent   string
 	autoTimeout time.Duration
 	forceUser   bool // forces opening a browser with user data, instead of the clean one
+
+	// noDesktopPrompt keeps the manual login in the web browser by blocking
+	// slack:// links that would open the Slack desktop app.
+	noDesktopPrompt bool
 
 	useBundledBrwsr bool   // forces using a bundled browser
 	localBrowser    string // path to the local browser binary
@@ -113,6 +116,20 @@ func (c *Client) Close() error {
 		}
 	}
 	return errs
+}
+
+// WithNoDesktopPrompt keeps the [Client.Manual] login in the web browser by
+// blocking slack:// links, which stops the browser's "Open Slack?" prompt when
+// the Slack desktop app is installed.  The prompt can interrupt the redirect to
+// the web workspace and prevent the token from being captured.
+//
+// It only applies to a fresh temporary browser profile, and is ignored with
+// [WithForceUser], or when rod is configured with a user-data dir or a debug
+// port.
+func WithNoDesktopPrompt() Option {
+	return func(o *options) {
+		o.noDesktopPrompt = true
+	}
 }
 
 // WithNoConsentPrompt adds a cookie that disables the Cookie Consent banner.
@@ -355,18 +372,21 @@ func (c *Client) atClose(fn func() error) {
 	c.cleanupFn = append(c.cleanupFn, fn)
 }
 
-func (c *Client) startBrowser(ctx context.Context) (*rod.Browser, error) {
+func (c *Client) startBrowser(ctx context.Context, manual bool) (*rod.Browser, error) {
 	ctx, task := trace.NewTask(ctx, "startBrowser")
 	defer task.End()
 
-	var l *launcher.Launcher
-	if c.opts.forceUser {
-		l = c.usrBrwsrLauncher()
-	} else {
-		l = c.newBrwsrLauncher(false)
+	l, err := c.browserLauncher(manual)
+	if err != nil {
+		return nil, ErrBrowser{Err: err, FailedTo: "write browser preferences"}
 	}
 	url, err := l.Context(ctx).Launch()
 	if err != nil {
+		if c.keepInBrowser(manual) {
+			// Cleanup is not registered yet, remove the profile created by
+			// browserLauncher so that failed attempts don't leave it behind.
+			removeProfile(l)
+		}
 		return nil, ErrBrowser{Err: err, FailedTo: "launch, you may need to close your browser first"}
 	}
 	c.atClose(toerrfn(l.Cleanup))
@@ -381,7 +401,7 @@ func (c *Client) startBrowser(ctx context.Context) (*rod.Browser, error) {
 
 // openSlackAuthTab opens the Slack workspace login screen in a new tab and
 // initialises request hijacking.
-func (c *Client) openSlackAuthTab(ctx context.Context, b *rod.Browser) (*rod.Page, *hijacker, error) {
+func (c *Client) openSlackAuthTab(ctx context.Context, b *rod.Browser, manual bool) (*rod.Page, *hijacker, error) {
 	ctx, task := trace.NewTask(ctx, "openSlackAuthTab")
 	defer task.End()
 
@@ -390,6 +410,11 @@ func (c *Client) openSlackAuthTab(ctx context.Context, b *rod.Browser) (*rod.Pag
 	pg, h, err := c.blankPage(ctx, b)
 	if err != nil {
 		return nil, nil, ErrBrowser{Err: err, FailedTo: "create blank page"}
+	}
+	if c.keepInBrowser(manual) {
+		if _, err := pg.EvalOnNewDocument(manualNavigationScript); err != nil {
+			return nil, nil, ErrBrowser{Err: err, FailedTo: "keep manual login in the web browser"}
+		}
 	}
 
 	// now we're ready, navigating to the slack workspace.  If we're running
