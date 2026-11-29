@@ -54,6 +54,10 @@ type options struct {
 	autoTimeout time.Duration
 	forceUser   bool // forces opening a browser with user data, instead of the clean one
 
+	// noDesktopPrompt keeps the manual login in the web browser by blocking
+	// slack:// links that would open the Slack desktop app.
+	noDesktopPrompt bool
+
 	useBundledBrwsr bool   // forces using a bundled browser
 	localBrowser    string // path to the local browser binary
 
@@ -112,6 +116,20 @@ func (c *Client) Close() error {
 		}
 	}
 	return errs
+}
+
+// WithNoDesktopPrompt keeps the [Client.Manual] login in the web browser by
+// blocking slack:// links, which stops the browser's "Open Slack?" prompt when
+// the Slack desktop app is installed.  The prompt can interrupt the redirect to
+// the web workspace and prevent the token from being captured.
+//
+// It only applies to a fresh temporary browser profile, and is ignored with
+// [WithForceUser], or when rod is configured with a user-data dir or a debug
+// port.
+func WithNoDesktopPrompt() Option {
+	return func(o *options) {
+		o.noDesktopPrompt = true
+	}
 }
 
 // WithNoConsentPrompt adds a cookie that disables the Cookie Consent banner.
@@ -358,7 +376,10 @@ func (c *Client) startBrowser(ctx context.Context, manual bool) (*rod.Browser, e
 	ctx, task := trace.NewTask(ctx, "startBrowser")
 	defer task.End()
 
-	l := c.browserLauncher(manual)
+	l, err := c.browserLauncher(manual)
+	if err != nil {
+		return nil, ErrBrowser{Err: err, FailedTo: "write browser preferences"}
+	}
 	url, err := l.Context(ctx).Launch()
 	if err != nil {
 		return nil, ErrBrowser{Err: err, FailedTo: "launch, you may need to close your browser first"}
@@ -385,7 +406,7 @@ func (c *Client) openSlackAuthTab(ctx context.Context, b *rod.Browser, manual bo
 	if err != nil {
 		return nil, nil, ErrBrowser{Err: err, FailedTo: "create blank page"}
 	}
-	if manual && c.usesTemporaryBrowser() {
+	if c.keepInBrowser(manual) {
 		if _, err := pg.EvalOnNewDocument(manualNavigationScript); err != nil {
 			return nil, nil, ErrBrowser{Err: err, FailedTo: "keep manual login in the web browser"}
 		}

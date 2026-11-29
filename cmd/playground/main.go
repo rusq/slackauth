@@ -37,6 +37,7 @@ var (
 	desktopFl = flag.Bool("desktop", false, "use the d cookie from the Slack desktop app")
 	forceNew  = flag.Bool("force-user", false, "force open a user browser, instead of the clean one")
 	bundled   = flag.Bool("bundled", false, "force using a bundled browser")
+	noDesktop = flag.Bool("no-desktop-prompt", false, "block slack:// links during manual login")
 	isDebug   = flag.Bool("d", os.Getenv("DEBUG") == "1", "enable debug")
 	traceFile = flag.String("trace", "", "trace `filename`")
 )
@@ -173,6 +174,9 @@ func initClient(workspace string, trace bool) (*slackauth.Client, error) {
 	}
 	if *forceNew {
 		opts = append(opts, slackauth.WithForceUser())
+	}
+	if *noDesktop {
+		opts = append(opts, slackauth.WithNoDesktopPrompt())
 	}
 	if *bundled {
 		opts = append(opts, slackauth.WithBundledBrowser())

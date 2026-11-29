@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-rod/rod/lib/defaults"
+	"github.com/go-rod/rod/lib/launcher"
 	"github.com/go-rod/rod/lib/launcher/flags"
 )
 
@@ -16,35 +17,45 @@ func TestClient_browserLauncher(t *testing.T) {
 	t.Cleanup(func() { defaults.Dir, defaults.Port = oldDir, oldPort })
 
 	for _, tt := range []struct {
-		name      string
-		manual    bool
-		forceUser bool
-		dir       string
-		port      string
-		wantPrefs string
+		name            string
+		manual          bool
+		noDesktopPrompt bool
+		forceUser       bool
+		dir             string
+		port            string
+		wantPrefs       bool
 	}{
 		{
-			name:      "manual fresh profile",
-			manual:    true,
-			wantPrefs: `{"policy":{"url_blocklist":["slack:*"]}}`,
+			name:            "manual fresh profile",
+			manual:          true,
+			noDesktopPrompt: true,
+			wantPrefs:       true,
 		},
 		{
-			name:      "manual user browser",
-			manual:    true,
-			forceUser: true,
-		},
-		{
-			name:   "manual caller profile",
+			name:   "manual fresh profile, option off",
 			manual: true,
-			dir:    t.TempDir(),
 		},
 		{
-			name:   "manual configured debug port",
-			manual: true,
-			port:   "9222",
+			name:            "manual user browser",
+			manual:          true,
+			noDesktopPrompt: true,
+			forceUser:       true,
 		},
 		{
-			name: "QR fresh profile",
+			name:            "manual caller profile",
+			manual:          true,
+			noDesktopPrompt: true,
+			dir:             t.TempDir(),
+		},
+		{
+			name:            "manual configured debug port",
+			manual:          true,
+			noDesktopPrompt: true,
+			port:            "9222",
+		},
+		{
+			name:            "QR fresh profile",
+			noDesktopPrompt: true,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -53,20 +64,72 @@ func TestClient_browserLauncher(t *testing.T) {
 			if tt.port != "" {
 				defaults.Port = tt.port
 			}
-			c := &Client{opts: options{forceUser: tt.forceUser}}
-			l := c.browserLauncher(tt.manual)
-			if got := l.Get(flags.Preferences); got != tt.wantPrefs {
-				t.Errorf("Preferences = %q, want %q", got, tt.wantPrefs)
+			c := &Client{opts: options{forceUser: tt.forceUser, noDesktopPrompt: tt.noDesktopPrompt}}
+			l, err := c.browserLauncher(tt.manual)
+			if err != nil {
+				t.Fatalf("browserLauncher: %v", err)
+			}
+			if got := l.Get(flags.Preferences); got != "" {
+				t.Errorf("rod Preferences flag = %q, want empty", got)
 			}
 			if tt.forceUser {
 				if got := l.Get(flags.UserDataDir); got != "" {
 					t.Errorf("user browser UserDataDir = %q, want empty", got)
 				}
-			} else if tt.dir != "" && l.Get(flags.UserDataDir) != tt.dir {
-				t.Errorf("UserDataDir = %q, want %q", l.Get(flags.UserDataDir), tt.dir)
+				return
+			}
+			dir := l.Get(flags.UserDataDir)
+			if tt.dir == "" {
+				t.Cleanup(func() { os.RemoveAll(dir) })
+			} else if dir != tt.dir {
+				t.Errorf("UserDataDir = %q, want %q", dir, tt.dir)
+			}
+			got, err := os.ReadFile(filepath.Join(dir, "Default", "Preferences"))
+			if tt.wantPrefs {
+				if err != nil {
+					t.Fatalf("read Preferences: %v", err)
+				}
+				if string(got) != keepInBrowserPrefs {
+					t.Errorf("Preferences = %q, want %q", got, keepInBrowserPrefs)
+				}
+			} else if !os.IsNotExist(err) {
+				t.Errorf("Preferences file exists or unreadable (err=%v), want none", err)
 			}
 		})
 	}
+}
+
+func Test_writePreferences(t *testing.T) {
+	t.Run("writes the file", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "profile")
+		l := launcher.New().UserDataDir(dir)
+		if err := writePreferences(l, keepInBrowserPrefs); err != nil {
+			t.Fatalf("writePreferences: %v", err)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, "Default", "Preferences"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != keepInBrowserPrefs {
+			t.Errorf("Preferences = %q, want %q", got, keepInBrowserPrefs)
+		}
+	})
+	t.Run("returns an error instead of panicking", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		l := launcher.New().UserDataDir(filepath.Join(file, "profile"))
+		if err := writePreferences(l, keepInBrowserPrefs); err == nil {
+			t.Error("writePreferences: want error, got nil")
+		}
+	})
+	t.Run("no user-data dir", func(t *testing.T) {
+		l := launcher.New().UserDataDir("")
+		if err := writePreferences(l, keepInBrowserPrefs); err == nil {
+			t.Error("writePreferences: want error, got nil")
+		}
+	})
 }
 
 func Test_options_browserPath(t *testing.T) {
